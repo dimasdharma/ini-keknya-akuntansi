@@ -1,0 +1,170 @@
+-- =========================================================
+-- JURNALIN: skema lengkap (aman dijalankan ulang)
+-- Prasyarat: Authentication > Providers > Email > matikan "Confirm email"
+-- =========================================================
+
+-- ---------- TABEL ----------
+create table if not exists profiles(
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  username text not null,
+  company text not null default 'Usaha Saya',
+  created_at timestamptz default now());
+
+create table if not exists entries(
+  id bigint generated always as identity primary key,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  no_seq int not null,
+  date date not null,
+  description text not null,
+  created_at timestamptz default now(),
+  unique(user_id,no_seq));
+
+create table if not exists entry_lines(
+  id bigint generated always as identity primary key,
+  entry_id bigint not null references entries(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  acc text not null,
+  side text not null check (side in ('D','K')),
+  amt bigint not null,
+  pos int not null default 0);
+
+create table if not exists flows(
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  nodes jsonb not null default '[]'::jsonb);
+
+create table if not exists app_meta(
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  meta jsonb not null default '{}'::jsonb,
+  updated_at timestamptz default now());
+
+create table if not exists team_links(
+  akuntan_id uuid primary key references auth.users(id) on delete cascade,
+  owner_id uuid not null references auth.users(id) on delete cascade,
+  perms jsonb not null default '{"c":true,"r":true,"u":true,"d":true}'::jsonb,
+  disabled boolean not null default false,
+  created_at timestamptz default now());
+
+-- ---------- INDEKS ----------
+create index if not exists entries_user_idx on entries(user_id,no_seq);
+create index if not exists entry_lines_entry_idx on entry_lines(entry_id);
+create index if not exists entry_lines_user_idx on entry_lines(user_id);
+create index if not exists team_links_owner_idx on team_links(owner_id);
+
+-- ---------- RLS ----------
+alter table profiles    enable row level security;
+alter table entries     enable row level security;
+alter table entry_lines enable row level security;
+alter table flows       enable row level security;
+alter table app_meta    enable row level security;
+alter table team_links  enable row level security;
+
+-- ---------- FUNGSI BANTU ----------
+create or replace function is_my_owner(oid uuid) returns boolean
+  language sql security definer stable set search_path=public as
+  $$ select exists(select 1 from team_links
+       where akuntan_id=auth.uid() and owner_id=oid and not disabled) $$;
+
+create or replace function is_my_akuntan(aid uuid) returns boolean
+  language sql security definer stable set search_path=public as
+  $$ select exists(select 1 from team_links
+       where owner_id=auth.uid() and akuntan_id=aid) $$;
+
+-- ---------- POLICY: data milik sendiri ----------
+drop policy if exists "own profiles" on profiles;
+create policy "own profiles" on profiles for all
+  using (auth.uid()=user_id) with check (auth.uid()=user_id);
+
+drop policy if exists "own entries" on entries;
+create policy "own entries" on entries for all
+  using (auth.uid()=user_id) with check (auth.uid()=user_id);
+
+drop policy if exists "own entry_lines" on entry_lines;
+create policy "own entry_lines" on entry_lines for all
+  using (auth.uid()=user_id) with check (auth.uid()=user_id);
+
+drop policy if exists "own flows" on flows;
+create policy "own flows" on flows for all
+  using (auth.uid()=user_id) with check (auth.uid()=user_id);
+
+drop policy if exists "own meta" on app_meta;
+create policy "own meta" on app_meta for all
+  using (auth.uid()=user_id) with check (auth.uid()=user_id);
+
+-- ---------- POLICY: admin (username "admin") ----------
+drop policy if exists "admin profiles" on profiles;
+create policy "admin profiles" on profiles for all
+  using (auth.jwt()->>'email'='admin@jurnalin.app')
+  with check (auth.jwt()->>'email'='admin@jurnalin.app');
+
+drop policy if exists "admin entries" on entries;
+create policy "admin entries" on entries for all
+  using (auth.jwt()->>'email'='admin@jurnalin.app')
+  with check (auth.jwt()->>'email'='admin@jurnalin.app');
+
+drop policy if exists "admin entry_lines" on entry_lines;
+create policy "admin entry_lines" on entry_lines for all
+  using (auth.jwt()->>'email'='admin@jurnalin.app')
+  with check (auth.jwt()->>'email'='admin@jurnalin.app');
+
+drop policy if exists "admin flows" on flows;
+create policy "admin flows" on flows for all
+  using (auth.jwt()->>'email'='admin@jurnalin.app')
+  with check (auth.jwt()->>'email'='admin@jurnalin.app');
+
+drop policy if exists "admin meta" on app_meta;
+create policy "admin meta" on app_meta for all
+  using (auth.jwt()->>'email'='admin@jurnalin.app')
+  with check (auth.jwt()->>'email'='admin@jurnalin.app');
+
+-- ---------- POLICY: tim owner dan akuntan ----------
+drop policy if exists "link read" on team_links;
+create policy "link read" on team_links for select
+  using (auth.uid() in (akuntan_id,owner_id) or auth.jwt()->>'email'='admin@jurnalin.app');
+
+drop policy if exists "link write" on team_links;
+create policy "link write" on team_links for all
+  using (auth.uid()=owner_id or auth.jwt()->>'email'='admin@jurnalin.app')
+  with check (auth.uid()=owner_id or auth.jwt()->>'email'='admin@jurnalin.app');
+
+drop policy if exists "team entries" on entries;
+create policy "team entries" on entries for all
+  using (is_my_owner(user_id)) with check (is_my_owner(user_id));
+
+drop policy if exists "team entry_lines" on entry_lines;
+create policy "team entry_lines" on entry_lines for all
+  using (is_my_owner(user_id)) with check (is_my_owner(user_id));
+
+drop policy if exists "team flows" on flows;
+create policy "team flows" on flows for all
+  using (is_my_owner(user_id)) with check (is_my_owner(user_id));
+
+drop policy if exists "team meta" on app_meta;
+create policy "team meta" on app_meta for all
+  using (is_my_owner(user_id)) with check (is_my_owner(user_id));
+
+drop policy if exists "team owner profile" on profiles;
+create policy "team owner profile" on profiles for select
+  using (is_my_owner(user_id));
+
+drop policy if exists "owner manage akuntan profile" on profiles;
+create policy "owner manage akuntan profile" on profiles for all
+  using (is_my_akuntan(user_id)) with check (is_my_akuntan(user_id));
+
+drop policy if exists "owner manage akuntan meta" on app_meta;
+create policy "owner manage akuntan meta" on app_meta for all
+  using (is_my_akuntan(user_id)) with check (is_my_akuntan(user_id));
+
+-- ---------- REALTIME ----------
+do $$
+declare t text;
+begin
+  foreach t in array array['entries','entry_lines','flows','app_meta','profiles','team_links'] loop
+    begin
+      execute format('alter publication supabase_realtime add table public.%I', t);
+    exception when duplicate_object then null;
+    end;
+  end loop;
+end $$;
+
+-- ---------- REFRESH SCHEMA CACHE ----------
+notify pgrst, 'reload schema';
